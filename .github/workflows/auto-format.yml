@@ -1,0 +1,100 @@
+name: auto-format
+
+# Adapted from developing-today/code's auto-format PoC (code#2015) for
+# nix-cache#12. Formatting is mechanical and NEVER gates a merge: this
+# workflow runs treefmt on a 15-minute schedule and commits any fixes
+# directly to main as the github-actions bot.
+#
+# Invariants carried from the PoC:
+#   - every 15 minutes, format the files changed since the last
+#     successful pass;
+#   - the repo variable AUTO_FORMAT_LAST_SUCCESS_SHA stores the main
+#     HEAD that pass pushed back (or verified clean); a run whose HEAD
+#     still equals it exits immediately (loop guard);
+#   - cancel-in-progress is false: a pass is never cancelled mid-commit;
+#   - the variable is an optimization, not a correctness input: if it
+#     cannot be written with the default token, the run falls back to
+#     the last 25 hours of changed files next time.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-format-main
+  cancel-in-progress: false
+
+jobs:
+  treefmt:
+    name: treefmt auto-format
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Format changed files with treefmt and commit any fixes
+        env:
+          LAST_SUCCESS_SHA: ${{ vars.AUTO_FORMAT_LAST_SUCCESS_SHA }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          record_success() {
+            local sha
+            sha="$(git rev-parse HEAD)"
+            if gh api "repos/${{ github.repository }}/actions/variables/AUTO_FORMAT_LAST_SUCCESS_SHA" \
+                 --method PATCH -f value="$sha" 2>/dev/null; then
+              echo "Recorded AUTO_FORMAT_LAST_SUCCESS_SHA=$sha"
+            elif gh api "repos/${{ github.repository }}/actions/variables" \
+                 --method POST -f name="AUTO_FORMAT_LAST_SUCCESS_SHA" -f value="$sha" 2>/dev/null; then
+              echo "Created AUTO_FORMAT_LAST_SUCCESS_SHA=$sha"
+            else
+              echo "::warning::could not update AUTO_FORMAT_LAST_SUCCESS_SHA; the next run will re-check this range."
+            fi
+          }
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git reset --hard origin/main
+          head_sha="$(git rev-parse HEAD)"
+          if [[ -n "${LAST_SUCCESS_SHA:-}" && "$LAST_SUCCESS_SHA" == "$head_sha" ]]; then
+            echo "main is unchanged since the last successful format pass ($head_sha); nothing to do."
+            exit 0
+          fi
+          changed_file="$(mktemp)"
+          trap 'rm -f "$changed_file"' EXIT
+          if [[ -n "${LAST_SUCCESS_SHA:-}" ]] \
+             && git cat-file -e "${LAST_SUCCESS_SHA}^{commit}" 2>/dev/null \
+             && git merge-base --is-ancestor "$LAST_SUCCESS_SHA" HEAD; then
+            git diff --name-only --diff-filter=ACMR "$LAST_SUCCESS_SHA...$head_sha" > "$changed_file"
+          else
+            git log --since="25 hours ago" --name-only --pretty=format: --diff-filter=ACMR | sort -u | sed '/^$/d' > "$changed_file"
+          fi
+          # Keep only files that still exist and match treefmt's includes.
+          mapfile -t changed < <(grep -E '\.(ts|js|json|md|yml|yaml|nix|sh)$' "$changed_file" || true)
+          existing=()
+          for f in "${changed[@]}"; do [[ -f "$f" ]] && existing+=("$f"); done
+          if [[ ${#existing[@]} -eq 0 ]]; then
+            echo "No formattable files changed in this range."
+            record_success
+            exit 0
+          fi
+          printf 'Formatting:\n'; printf '  %s\n' "${existing[@]}"
+          nix shell nixpkgs#treefmt nixpkgs#prettier nixpkgs#nixfmt nixpkgs#shfmt \
+            --command treefmt --config-file treefmt.toml --no-cache "${existing[@]}"
+          if git diff --quiet; then
+            echo "All changed files already formatted."
+            record_success
+            exit 0
+          fi
+          git add -A
+          git commit -m "style(treefmt): auto-format on main"
+          git push origin HEAD:main
+          record_success
