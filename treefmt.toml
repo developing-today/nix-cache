@@ -1,0 +1,17 @@
+# treefmt config for nix-cache — used by .github/workflows/auto-format.yml.
+# Formatting is mechanical and NEVER gates a merge; the scheduled
+# auto-format workflow commits fixes directly to main.
+
+[formatter.prettier]
+command = "prettier"
+options = ["--write"]
+includes = ["*.ts", "*.js", "*.json", "*.md", "*.yml", "*.yaml"]
+
+[formatter.nixfmt]
+command = "nixfmt"
+includes = ["*.nix"]
+
+[formatter.shfmt]
+command = "shfmt"
+options = ["-w"]
+includes = ["*.sh"]
