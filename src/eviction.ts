@@ -36,7 +36,7 @@ export const DEFAULT_POLICY: RetentionPolicy = {
 export function planEvictions(
   rows: ArtifactRow[],
   nowEpochSec: number,
-  policy: RetentionPolicy
+  policy: RetentionPolicy,
 ): { evict: ArtifactRow[]; keptBytes: number } {
   const sorted = [...rows].sort((a, b) => a.createdAt - b.createdAt);
   const maxAgeSec = policy.maxAgeDays * 86400;
