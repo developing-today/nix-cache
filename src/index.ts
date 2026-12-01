@@ -11,6 +11,7 @@
 //   POST /presign/<secret>/nar/<file>  presigned R2 PUT URL (bypasses 100MB Worker limit)
 
 import { AwsClient } from "aws4fetch";
+import { planEvictions, DEFAULT_POLICY, type ArtifactRow } from "./eviction";
 
 export interface Env {
   NARS: R2Bucket;
@@ -21,6 +22,11 @@ export interface Env {
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
+  // Retention policy for the daily sweep (#7). Optional wrangler vars;
+  // DEFAULT_POLICY applies when unset. MAX_CACHE_BYTES=0 disables the
+  // size cap.
+  RETENTION_DAYS?: string;
+  MAX_CACHE_BYTES?: string;
 }
 
 interface IndexMessage {
@@ -257,5 +263,51 @@ export default {
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
     console.log(`nix-cache sweep: checked ${checked} narinfos, removed ${orphans} orphans`);
+
+    // Retention / LRU eviction (#7): the orphan sweep above only removes
+    // index entries whose NAR is already gone; churned objects whose NAR
+    // is still in R2 were never evicted. Plan from the D1 record, then
+    // delete R2 object + KV entry + D1 row together so the three stores
+    // stay consistent in the same run.
+    const policy = {
+      maxAgeDays: num(env.RETENTION_DAYS) || DEFAULT_POLICY.maxAgeDays,
+      maxTotalBytes: num(env.MAX_CACHE_BYTES) || DEFAULT_POLICY.maxTotalBytes,
+      maxEvictionsPerRun: DEFAULT_POLICY.maxEvictionsPerRun,
+    };
+    const { results } = await env.DB.prepare(
+      "SELECT hash, url, file_size, created_at FROM artifacts"
+    ).all<Record<string, unknown>>();
+    const rows: ArtifactRow[] = (results ?? []).map((r) => ({
+      hash: String(r["hash"]),
+      url: String(r["url"]),
+      fileSize: num(String(r["file_size"])),
+      createdAt: num(String(r["created_at"])),
+    }));
+    const plan = planEvictions(rows, Math.floor(Date.now() / 1000), policy);
+    let evictedBytes = 0;
+    for (const r of plan.evict) {
+      await env.NARS.delete(r.url);
+      await env.INDEX.delete(`ni:${r.hash}`);
+      await env.DB.prepare("DELETE FROM artifacts WHERE hash = ?").bind(r.hash).run();
+      evictedBytes += r.fileSize;
+    }
+    console.log(
+      `nix-cache retention: evicted ${plan.evict.length} artifacts (${evictedBytes} bytes), kept ${plan.keptBytes} bytes`
+    );
+
+    // Probe cleanup (#7): the two 13-byte nar/_probe_<ts> test objects
+    // left in the bucket in 2025; the sweep is the real R2 client the
+    // hand-rolled sandbox DELETE never was.
+    let probes = 0;
+    let pCursor: string | undefined;
+    do {
+      const page = await env.NARS.list({ prefix: "nar/_probe_", cursor: pCursor });
+      for (const o of page.objects) {
+        await env.NARS.delete(o.key);
+        probes++;
+      }
+      pCursor = page.truncated ? page.cursor : undefined;
+    } while (pCursor);
+    if (probes) console.log(`nix-cache sweep: removed ${probes} probe objects`);
   },
 };
