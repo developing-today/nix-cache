@@ -1,20 +1,24 @@
 {
-  "description": "Nix binary cache on Cloudflare: Workers + R2 + KV + D1 + Queues + Cron",
-  "devDependencies": {
-    "@cloudflare/workers-types": "^5.0.0",
-    "typescript": "^7.0.0"
-  },
   "name": "nix-cache",
+  "version": "0.1.0",
   "private": true,
+  "type": "module",
+  "description": "Nix binary cache on Cloudflare: Workers + R2 + KV + D1 + Queues + Cron",
   "scripts": {
-    "deploy": "wrangler deploy",
+    "build": "cf build",
     "dev": "wrangler dev",
     "schema": "wrangler d1 execute nix-cache-db --remote --file schema.sql",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/eviction.test.ts"
+    "test": "node --experimental-strip-types --test test/eviction.test.ts",
+    "version:upload": "cf workers versions create"
   },
-  "version": "0.1.0",
   "dependencies": {
     "aws4fetch": "^1.0.20"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "5.20261121.1",
+    "cf": "1.0.0-rc.2",
+    "typescript": "^7.0.0",
+    "wrangler": "4.166.0"
   }
 }
