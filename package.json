@@ -9,6 +9,7 @@
     "dev": "wrangler dev",
     "schema": "wrangler d1 execute nix-cache-db --remote --file schema.sql",
     "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --test test/eviction.test.ts",
     "version:upload": "cf workers versions create"
   },
   "dependencies": {
@@ -17,7 +18,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "5.20261121.1",
     "cf": "1.0.0-rc.2",
-    "typescript": "^5.6.0",
+    "typescript": "^7.0.0",
     "wrangler": "4.166.0"
   }
 }

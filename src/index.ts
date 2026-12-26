@@ -11,6 +11,7 @@
 //   POST /presign/<secret>/nar/<file>  presigned R2 PUT URL (bypasses 100MB Worker limit)
 
 import { AwsClient } from "aws4fetch";
+import { planEvictions, DEFAULT_POLICY, type ArtifactRow } from "./eviction";
 
 export interface Env {
   NARS: R2Bucket;
@@ -21,6 +22,11 @@ export interface Env {
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
+  // Retention policy for the daily sweep (#7). Optional wrangler vars;
+  // DEFAULT_POLICY applies when unset. MAX_CACHE_BYTES=0 disables the
+  // size cap.
+  RETENTION_DAYS?: string;
+  MAX_CACHE_BYTES?: string;
 }
 
 interface IndexMessage {
@@ -78,7 +84,11 @@ function renderNarinfo(row: Record<string, unknown>): string {
   return lines.join("\n") + "\n";
 }
 
-async function handlePut(req: Request, env: Env, key: string): Promise<Response> {
+async function handlePut(
+  req: Request,
+  env: Env,
+  key: string,
+): Promise<Response> {
   if (key.endsWith(".narinfo")) {
     const text = await req.text();
     const f = parseNarinfo(text);
@@ -111,7 +121,11 @@ async function handlePut(req: Request, env: Env, key: string): Promise<Response>
   return new Response("stored\n");
 }
 
-async function handleGet(req: Request, env: Env, key: string): Promise<Response> {
+async function handleGet(
+  req: Request,
+  env: Env,
+  key: string,
+): Promise<Response> {
   if (key.endsWith(".narinfo")) {
     const hash = key.slice(0, -".narinfo".length);
     let body = await env.INDEX.get(`ni:${hash}`);
@@ -123,7 +137,9 @@ async function handleGet(req: Request, env: Env, key: string): Promise<Response>
       body = renderNarinfo(row);
       await env.INDEX.put(`ni:${hash}`, body); // re-warm KV
     }
-    return new Response(body, { headers: { "Content-Type": "text/x-nix-narinfo" } });
+    return new Response(body, {
+      headers: { "Content-Type": "text/x-nix-narinfo" },
+    });
   }
   const obj = await env.NARS.get(key);
   if (!obj) return new Response("not in cache\n", { status: 404 });
@@ -139,9 +155,12 @@ export default {
     const path = url.pathname;
 
     if (path === "/nix-cache-info") {
-      return new Response("StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 30\n", {
-        headers: { "Content-Type": "text/x-nix-cache-info" },
-      });
+      return new Response(
+        "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 30\n",
+        {
+          headers: { "Content-Type": "text/x-nix-cache-info" },
+        },
+      );
     }
 
     if (path === "/" || path === "/index.html") {
@@ -162,7 +181,8 @@ export default {
       if (!env.UPLOAD_SECRET || !timingSafeEqual(secret, env.UPLOAD_SECRET)) {
         return new Response("forbidden\n", { status: 403 });
       }
-      if (!key || key.includes("..")) return new Response("bad key\n", { status: 400 });
+      if (!key || key.includes(".."))
+        return new Response("bad key\n", { status: 400 });
       return handlePut(req, env, key);
     }
 
@@ -180,7 +200,11 @@ export default {
       if (!key || key.includes("..") || !key.startsWith("nar/")) {
         return new Response("bad key\n", { status: 400 });
       }
-      if (!env.R2_ACCOUNT_ID || !env.R2_ACCESS_KEY_ID || !env.R2_SECRET_ACCESS_KEY) {
+      if (
+        !env.R2_ACCOUNT_ID ||
+        !env.R2_ACCESS_KEY_ID ||
+        !env.R2_SECRET_ACCESS_KEY
+      ) {
         return new Response("presign not configured\n", { status: 501 });
       }
       const client = new AwsClient({
@@ -198,7 +222,8 @@ export default {
 
     if (req.method === "GET" || req.method === "HEAD") {
       const key = path.replace(/^\//, "");
-      if (!key || key.includes("..")) return new Response("not found\n", { status: 404 });
+      if (!key || key.includes(".."))
+        return new Response("not found\n", { status: 404 });
       if (/^[0-9a-z]{32}\.narinfo$/.test(key) || key.startsWith("nar/")) {
         return handleGet(req, env, key);
       }
@@ -223,11 +248,21 @@ export default {
            compression=excluded.compression, file_hash=excluded.file_hash,
            file_size=excluded.file_size, nar_hash=excluded.nar_hash,
            nar_size=excluded.nar_size, refs=excluded.refs,
-           deriver=excluded.deriver, ca=excluded.ca, sig=excluded.sig`
+           deriver=excluded.deriver, ca=excluded.ca, sig=excluded.sig`,
       )
         .bind(
-          m.hash, m.storePath, m.url, m.compression, m.fileHash, m.fileSize,
-          m.narHash, m.narSize, m.refs, m.deriver, m.ca, m.sig
+          m.hash,
+          m.storePath,
+          m.url,
+          m.compression,
+          m.fileHash,
+          m.fileSize,
+          m.narHash,
+          m.narSize,
+          m.refs,
+          m.deriver,
+          m.ca,
+          m.sig,
         )
         .run();
       msg.ack();
@@ -256,6 +291,59 @@ export default {
       }
       cursor = page.list_complete ? undefined : page.cursor;
     } while (cursor);
-    console.log(`nix-cache sweep: checked ${checked} narinfos, removed ${orphans} orphans`);
+    console.log(
+      `nix-cache sweep: checked ${checked} narinfos, removed ${orphans} orphans`,
+    );
+
+    // Retention / LRU eviction (#7): the orphan sweep above only removes
+    // index entries whose NAR is already gone; churned objects whose NAR
+    // is still in R2 were never evicted. Plan from the D1 record, then
+    // delete R2 object + KV entry + D1 row together so the three stores
+    // stay consistent in the same run.
+    const policy = {
+      maxAgeDays: num(env.RETENTION_DAYS) || DEFAULT_POLICY.maxAgeDays,
+      maxTotalBytes: num(env.MAX_CACHE_BYTES) || DEFAULT_POLICY.maxTotalBytes,
+      maxEvictionsPerRun: DEFAULT_POLICY.maxEvictionsPerRun,
+    };
+    const { results } = await env.DB.prepare(
+      "SELECT hash, url, file_size, created_at FROM artifacts",
+    ).all<Record<string, unknown>>();
+    const rows: ArtifactRow[] = (results ?? []).map((r) => ({
+      hash: String(r["hash"]),
+      url: String(r["url"]),
+      fileSize: num(String(r["file_size"])),
+      createdAt: num(String(r["created_at"])),
+    }));
+    const plan = planEvictions(rows, Math.floor(Date.now() / 1000), policy);
+    let evictedBytes = 0;
+    for (const r of plan.evict) {
+      await env.NARS.delete(r.url);
+      await env.INDEX.delete(`ni:${r.hash}`);
+      await env.DB.prepare("DELETE FROM artifacts WHERE hash = ?")
+        .bind(r.hash)
+        .run();
+      evictedBytes += r.fileSize;
+    }
+    console.log(
+      `nix-cache retention: evicted ${plan.evict.length} artifacts (${evictedBytes} bytes), kept ${plan.keptBytes} bytes`,
+    );
+
+    // Probe cleanup (#7): the two 13-byte nar/_probe_<ts> test objects
+    // left in the bucket in 2025; the sweep is the real R2 client the
+    // hand-rolled sandbox DELETE never was.
+    let probes = 0;
+    let pCursor: string | undefined;
+    do {
+      const page = await env.NARS.list({
+        prefix: "nar/_probe_",
+        cursor: pCursor,
+      });
+      for (const o of page.objects) {
+        await env.NARS.delete(o.key);
+        probes++;
+      }
+      pCursor = page.truncated ? page.cursor : undefined;
+    } while (pCursor);
+    if (probes) console.log(`nix-cache sweep: removed ${probes} probe objects`);
   },
 };
