@@ -1,14 +1,13 @@
 name: cpu-bench
 
-# One-off CPU-bound benchmark, follow-up to blacksmith-bench.yml
-# (developing-today/code#6580, 2026-11-06). The first benchmark tied
-# (2m25s GitHub-hosted vs 2m29s Blacksmith) because `nix build
-# .#fleet` with substituters enabled is cache/fetch-bound — the
-# silicon never got to work. This one compiles the fleet crate
+# One-off CPU-bound benchmark (developing-today/code#6580,
+# 2026-11-06). The earlier fleet-build benchmark tied because
+# `nix build .#fleet` with substituters enabled is cache/fetch-bound
+# — the silicon never got to work. This one compiles the fleet crate
 # workspace (developing-today/code pkgs/fleet: 10 crates, ~147
 # locked dependencies) with cargo from a CLEAN checkout and a CLEAN
-# CARGO_HOME on both runner kinds: no nix substituters, no cargo
-# registry/target caches. The wall time is rustc-bound.
+# CARGO_HOME: no nix substituters, no cargo registry/target caches.
+# The wall time is rustc-bound.
 #
 # workflow_dispatch ONLY — no other triggers (code#5663).
 
@@ -73,51 +72,3 @@ jobs:
           echo "COMPILE_SECONDS=$((end-start))"
           ls -la target-dir/release/fleet
 
-  blacksmith:
-    name: build (blacksmith)
-    # blacksmith (kept, disabled 2026-12-28): runs-on: blacksmith-4vcpu-ubuntu-2404
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    container:
-      image: ghcr.io/developing-today/fleet-build:full
-      options: --user root
-    steps:
-      - name: Clone developing-today/code at the pinned ref
-        shell: bash
-        env:
-          BENCH_REF: ${{ inputs.ref }}
-        run: |
-          git clone --depth 1 https://github.com/developing-today/code.git target
-          cd target
-          git fetch --depth 1 origin "$BENCH_REF"
-          git checkout -q FETCH_HEAD
-          echo "HEAD: $(git rev-parse HEAD)"
-      - name: Compile the fleet crate workspace from clean
-        shell: bash
-        run: |
-          cd target/pkgs/fleet
-          # The image bakes the Rust toolchain for its vscode user;
-          # as root, cargo is not on PATH. Locate it and point rustup
-          # at the baked toolchain store (first run proved this:
-          # 'cargo: command not found', exit 127).
-          for d in /nix/store/*-rust-default-*/bin /home/vscode/.nix-profile/bin /home/vscode/.cargo/bin /root/.cargo/bin /usr/local/cargo/bin /nix/var/nix/profiles/default/bin; do
-            if [ -x "$d/cargo" ]; then export PATH="$d:$PATH"; break; fi
-          done
-          if [ -d /home/vscode/.rustup ]; then export RUSTUP_HOME=/home/vscode/.rustup; fi
-          if ! command -v cargo >/dev/null; then
-            echo "cargo still not on PATH; searching the image:"
-            ls /home/vscode/.nix-profile/bin 2>/dev/null | head -30
-            find /nix/store -maxdepth 4 -name cargo -type f 2>/dev/null | head -5
-            find / -maxdepth 6 -name cargo -type f 2>/dev/null | head -5
-            exit 1
-          fi
-          command -v cargo
-          export CARGO_HOME="$PWD/.cargo-home"
-          export CARGO_TARGET_DIR="$PWD/target-dir"
-          cargo --version
-          rustc --version
-          start=$(date +%s)
-          cargo build --release --locked
-          end=$(date +%s)
-          echo "COMPILE_SECONDS=$((end-start))"
-          ls -la target-dir/release/fleet
