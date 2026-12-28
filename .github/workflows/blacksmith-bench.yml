@@ -25,7 +25,8 @@ permissions:
 jobs:
   build:
     name: build (blacksmith)
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # blacksmith (kept, disabled 2026-12-28): runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     container:
       image: ghcr.io/developing-today/fleet-build:full
