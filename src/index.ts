@@ -22,7 +22,7 @@ export interface Env {
   R2_ACCOUNT_ID: string;
   R2_ACCESS_KEY_ID: string;
   R2_SECRET_ACCESS_KEY: string;
-  // Retention policy for the daily sweep (#7). Optional wrangler vars;
+  // Retention policy for the daily sweep (#7). Optional env vars;
   // DEFAULT_POLICY applies when unset. MAX_CACHE_BYTES=0 disables the
   // size cap.
   RETENTION_DAYS?: string;
