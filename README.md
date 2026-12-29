@@ -43,16 +43,23 @@ nix PUTs to it naturally. Reads use the bare root URL (public).
 
 ```bash
 npm install
-wrangler r2 bucket create nix-cache-nars
-wrangler kv namespace create INDEX
-wrangler d1 create nix-cache-db
-wrangler queues create nix-cache-indexing
+cf r2 buckets create --name nix-cache-nars
+cf kv namespaces create --title INDEX
+cf d1 create --name nix-cache-db
+cf queues create --queue-name nix-cache-indexing
 # put the returned KV id / D1 database_id into BOTH cloudflare.config.ts
 # (what `cf build` deploys) and wrangler.toml (what scripts/cf_deploy.py checks
-# and what the schema command uses); keep the two in sync
-wrangler d1 execute nix-cache-db --remote --file schema.sql
-openssl rand -hex 16 | wrangler secret put UPLOAD_SECRET
+# against, and where the schema command's database_id comes from); keep the
+# two in sync
+npm run schema
+cf workers secrets update UPLOAD_SECRET --worker nix-cache --text "$(openssl rand -hex 16)"
 ```
+
+Note: the `schema` script strips full-line `--` comments from schema.sql
+before passing it to `cf d1 query --sql` — cf's argument parser rejects a
+SQL value containing full-line comments, and cf has no `--file` input
+(wrangler's `d1 execute --file` handled both). Inline trailing comments
+are fine.
 
 ## Deployment workflow
 
