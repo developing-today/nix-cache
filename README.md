@@ -10,20 +10,20 @@ shared cache correct.
 
 Each Cloudflare primitive does the job it's best at:
 
-| Primitive | Role |
-|---|---|
-| Workers | Front door: auth, routing, the binary-cache HTTP protocol. Stateless. |
-| R2 | The bytes: NAR files. Cheap, zero egress fees. |
-| Cache API (via R2) | Hot NARs served without re-reading storage. |
-| KV | Hot index: `<hash>.narinfo` bodies, millisecond global reads. |
-| D1 | System of record: every artifact's metadata, queryable with SQL. |
-| Queues | Async indexing: PUT returns fast, a consumer verifies the NAR landed and upserts D1 (with retries). |
-| Cron | Daily consistency sweep: drops narinfo entries whose NAR is gone. |
+| Primitive          | Role                                                                                                |
+| ------------------ | --------------------------------------------------------------------------------------------------- |
+| Workers            | Front door: auth, routing, the binary-cache HTTP protocol. Stateless.                               |
+| R2                 | The bytes: NAR files. Cheap, zero egress fees.                                                      |
+| Cache API (via R2) | Hot NARs served without re-reading storage.                                                         |
+| KV                 | Hot index: `<hash>.narinfo` bodies, millisecond global reads.                                       |
+| D1                 | System of record: every artifact's metadata, queryable with SQL.                                    |
+| Queues             | Async indexing: PUT returns fast, a consumer verifies the NAR landed and upserts D1 (with retries). |
+| Cron               | Daily consistency sweep: drops narinfo entries whose NAR is gone.                                   |
 
 Deliberately no Durable Objects: the cache protocol's PUTs are atomic and
 idempotent, and the queue already gives us verified, retried indexing. A DO
 per store path would add a coordination hop with no payoff. (Where a DO
-*would* fit: a live websocket feed of cache activity.)
+_would_ fit: a live websocket feed of cache activity.)
 
 ## Protocol
 
