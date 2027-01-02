@@ -11,7 +11,7 @@
 //   POST /presign/<secret>/nar/<file>  presigned R2 PUT URL (bypasses 100MB Worker limit)
 
 import { AwsClient } from "aws4fetch";
-import { planEvictions, DEFAULT_POLICY, type ArtifactRow } from "./eviction";
+import { planEvictions, DEFAULT_POLICY, type ArtifactRow } from "./eviction.ts";
 
 export interface Env {
   NARS: R2Bucket;
@@ -121,6 +121,29 @@ async function handlePut(
   return new Response("stored\n");
 }
 
+// Edge caching (#37270 in developing-today/code): nix-cache was
+// 327k Worker requests/day with ~155k KV reads, ~114k D1 read
+// queries and ~37k R2 GetObject/day, and most narinfo lookups are
+// misses (KV miss + D1 miss -> 404). Responses are hash-addressed,
+// so they cache hard at the edge; 404s negative-cache briefly so a
+// just-uploaded path appears within a minute (uploads also purge
+// their own cache entry). The Cache API still invokes the Worker,
+// but a hit skips KV/D1/R2 entirely; Cache-Control additionally
+// lets a zone cache rule serve hits before the Worker.
+export const CACHE_CONTROL = {
+  narinfo: "public, s-maxage=3600, stale-while-revalidate=86400",
+  nar: "public, s-maxage=31536000, immutable",
+  cacheInfo: "public, s-maxage=86400",
+  miss: "public, s-maxage=60",
+} as const;
+
+function miss(): Response {
+  return new Response("not in cache\n", {
+    status: 404,
+    headers: { "Cache-Control": CACHE_CONTROL.miss },
+  });
+}
+
 async function handleGet(
   req: Request,
   env: Env,
@@ -133,24 +156,37 @@ async function handleGet(
       const row = await env.DB.prepare("SELECT * FROM artifacts WHERE hash = ?")
         .bind(hash)
         .first<Record<string, unknown>>();
-      if (!row) return new Response("not in cache\n", { status: 404 });
+      if (!row) return miss();
       body = renderNarinfo(row);
       await env.INDEX.put(`ni:${hash}`, body); // re-warm KV
     }
-    return new Response(body, {
-      headers: { "Content-Type": "text/x-nix-narinfo" },
+    return new Response(req.method === "HEAD" ? null : body, {
+      headers: {
+        "Content-Type": "text/x-nix-narinfo",
+        "Cache-Control": CACHE_CONTROL.narinfo,
+        "Content-Length": String(new TextEncoder().encode(body).byteLength),
+      },
     });
   }
-  const obj = await env.NARS.get(key);
-  if (!obj) return new Response("not in cache\n", { status: 404 });
+  // HEAD must not download the NAR body from R2 to answer.
+  const obj =
+    req.method === "HEAD" ? await env.NARS.head(key) : await env.NARS.get(key);
+  if (!obj) return miss();
   const headers = new Headers();
   obj.writeHttpMetadata(headers);
   if (obj.httpEtag) headers.set("ETag", obj.httpEtag);
-  return new Response(obj.body, { headers });
+  headers.set("Cache-Control", CACHE_CONTROL.nar);
+  headers.set("Content-Length", String(obj.size));
+  const body = "body" in obj ? (obj as R2ObjectBody).body : null;
+  return new Response(body, { headers });
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(
+    req: Request,
+    env: Env,
+    ctx?: ExecutionContext,
+  ): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname;
 
@@ -158,7 +194,10 @@ export default {
       return new Response(
         "StoreDir: /nix/store\nWantMassQuery: 1\nPriority: 30\n",
         {
-          headers: { "Content-Type": "text/x-nix-cache-info" },
+          headers: {
+            "Content-Type": "text/x-nix-cache-info",
+            "Cache-Control": CACHE_CONTROL.cacheInfo,
+          },
         },
       );
     }
@@ -183,7 +222,16 @@ export default {
       }
       if (!key || key.includes(".."))
         return new Response("bad key\n", { status: 400 });
-      return handlePut(req, env, key);
+      const res = await handlePut(req, env, key);
+      if (res.ok) {
+        // Drop any negative-cached entry for the uploaded path.
+        const purge = caches.default
+          .delete(new Request(new URL("/" + key, url.origin)))
+          .catch(() => false);
+        if (ctx) ctx.waitUntil(purge);
+        else await purge;
+      }
+      return res;
     }
 
     // Presigned R2 PUT URLs: bypass the 100MB Worker request-body limit.
@@ -225,7 +273,15 @@ export default {
       if (!key || key.includes(".."))
         return new Response("not found\n", { status: 404 });
       if (/^[0-9a-z]{32}\.narinfo$/.test(key) || key.startsWith("nar/")) {
-        return handleGet(req, env, key);
+        const cached = await caches.default.match(req).catch(() => undefined);
+        if (cached) return cached;
+        const res = await handleGet(req, env, key);
+        if (req.method === "GET" && (res.ok || res.status === 404)) {
+          const put = caches.default.put(req, res.clone()).catch(() => {});
+          if (ctx) ctx.waitUntil(put);
+          else await put;
+        }
+        return res;
       }
     }
     return new Response("not found\n", { status: 404 });
