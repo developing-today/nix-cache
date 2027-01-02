@@ -9,7 +9,7 @@
     "dev": "cf dev",
     "schema": "cf d1 query 5de66bbe-1dd8-4f19-95ac-3e95807fe513 --sql \"$(grep -v '^[[:space:]]*--' schema.sql)\"",
     "typecheck": "tsc --noEmit",
-    "test": "node --experimental-strip-types --test test/eviction.test.ts",
+    "test": "node --experimental-strip-types --test test/eviction.test.ts test/cache.test.ts",
     "version:upload": "cf workers versions create"
   },
   "dependencies": {
