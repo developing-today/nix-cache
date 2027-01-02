@@ -1,11 +1,12 @@
 import { bindings, defineConfig, triggers } from "cf/config";
+import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
 export default defineConfig({
 	worker: {
 		name: "nix-cache",
 		compatibilityDate: "2026-10-01",
 		workersDev: true,
-		entrypoint: "src/index.ts",
+		entrypoint,
 		triggers: [
 			triggers.scheduled({
 				schedule: "17 3 * * *",
