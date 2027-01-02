@@ -91,7 +91,10 @@ test("200 narinfo is edge-cached with s-maxage", async () => {
   assert.equal(first.status, 200);
   assert.match(first.headers.get("cache-control") ?? "", /s-maxage=3600/);
   const second = await worker.fetch(new Request(url), env);
-  assert.equal(await second.text(), "StorePath: /nix/store/x\nURL: nar/x.nar\n");
+  assert.equal(
+    await second.text(),
+    "StorePath: /nix/store/x\nURL: nar/x.nar\n",
+  );
   assert.equal(calls.kvGet, 1);
 });
 
