@@ -217,7 +217,7 @@ def check_parity() -> dict[str, Any]:
     consumers = rows(get(f"queues/{queue_id}/consumers"))
     matching_consumers = [
         c for c in consumers
-        if c.get("type") == "worker" and c.get("script_name") == WORKER
+        if c.get("type") == "worker" and (c.get("script_name") or c.get("script")) == WORKER
     ]
     if len(matching_consumers) != 1:
         fail("Current nix-cache Queue consumer is missing or ambiguous; refusing promotion")
