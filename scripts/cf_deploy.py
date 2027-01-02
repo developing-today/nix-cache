@@ -19,7 +19,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[1]
 API = "https://api.cloudflare.com/client/v4"
 WORKER = "nix-cache"
-EXPECTED_HOST = "nix-cache.developing-today-llc-domains-0.workers.dev"
+EXPECTED_HOST = "nix-cache.developing-today.workers.dev"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
 
 
