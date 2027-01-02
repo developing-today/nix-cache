@@ -63,8 +63,7 @@ jobs:
       - name: Build and dry-run version upload
         run: |
           set -euo pipefail
-          npx --no-install cf build --mode production
-          npx --no-install cf workers versions create --prebuilt --mode production --worker nix-cache --dry-run
+          npx --no-install cf workers versions create --mode production --worker nix-cache --dry-run
 
       - name: Capture current production state before upload
         if: inputs.action == 'upload'
@@ -84,7 +83,7 @@ jobs:
           sha="$GITHUB_SHA"
           tag="upload-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${sha:0:12}"
           npx --no-install cf workers versions create \
-            --prebuilt --mode production --worker nix-cache \
+            --mode production --worker nix-cache \
             --tag "$tag" --message "nix-cache candidate $sha"
           npx --no-install cf -q workers versions list --worker-id nix-cache > "$RUNNER_TEMP/versions.json"
           version="$(python3 - "$RUNNER_TEMP/versions.json" "$tag" <<'PY'
